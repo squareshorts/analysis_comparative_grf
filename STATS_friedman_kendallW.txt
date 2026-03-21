@@ -1,0 +1,3 @@
+Friedman p-value: 0.0000000001
+Kendall's W: 0.870782
+N folds: 9 | k models: 9

@@ -1,0 +1,556 @@
+\documentclass[journal,twoside]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{siunitx}
+\usepackage[caption=false,font=footnotesize]{subfig}
+\usepackage{xcolor}
+\usepackage{tabularx}
+\usepackage{microtype}
+
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+% =========================
+% Title / Authors
+% =========================
+\title{Subject-Independent and Deployment-Aware Estimation of Vertical Ground Reaction Force from a Single Tibial Accelerometer}
+
+\author{
+Sergio de N. R. L. Jr.,
+Ronaldo F. Zampolo,
+Antonio Pereira Jr.%
+\thanks{All authors are with the Signal Processing Laboratory, Federal University of Par\'a (UFPA), 66075--110 Bel\'em, Brazil.}%
+\thanks{Corresponding author: Antonio Pereira Jr (e-mail: apereira@ufpa.br).}%
+}
+
+\maketitle
+
+\begin{abstract}
+Continuous estimation of vertical ground reaction force (vGRF) from minimal wearable sensing could support gait monitoring outside instrumented laboratories, but cross-subject performance under deployment-relevant constraints remains insufficiently characterized.
+This study benchmarks subject-independent vGRF estimation from a single tibial triaxial accelerometer using a reproducible leave-one-subject-out (LOSO) pipeline on a public synchronized gait dataset of nine healthy adults (80 walking trials).
+Classical machine-learning models and temporal neural networks were compared under matched causal preprocessing and endpoint-aligned windowing.
+Robustness was evaluated under additive noise, axis ablation, spatial rotation, and temporal occlusion, and model differences were assessed with the Friedman test, Kendall's coefficient of concordance ($W$), and Holm-corrected Wilcoxon signed-rank tests.
+Across $N=9$ LOSO folds, Random Forest achieved the lowest mean RMSE (130.93 $\pm$ 44.80~N; 19.63 $\pm$ 6.72~\%BW) and the highest mean $R^2$ (0.757 $\pm$ 0.108).
+Overall model differences were significant ($p=1.38\times10^{-10}$, $W=0.8708$).
+GRU was the closest competitor and did not differ significantly from Random Forest after Holm correction, whereas temporal convolutional models provided competitive accuracy with lower inference latency.
+Between-subject coefficient of variation for Random Forest was 34.2\%, with the hardest subject exceeding 226~N RMSE and the easiest at 77~N, reflecting meaningful inter-subject biomechanical variability.
+Performance degraded most under final-window occlusion and vertical-axis ablation, indicating reliance on late temporal context and vertical tibial dynamics.
+These findings establish a reproducible subject-independent benchmark for minimal-sensor vGRF estimation and identify model families with favorable accuracy--efficiency trade-offs for wearable gait monitoring.
+Exploratory out-of-distribution inference on an external unlabeled cohort is reported separately as descriptive evidence only.
+\end{abstract}
+
+\begin{IEEEkeywords}
+ground reaction force, inertial sensors, accelerometers, subject-independent validation, wearable gait monitoring, deployment-aware evaluation, machine learning, health informatics.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Ground reaction force (GRF) is a fundamental variable in gait analysis, supporting event detection, asymmetry assessment, and characterization of locomotor mechanics \cite{Winter2009Biomechanics, levine2012whittle}. In laboratory settings, GRF is typically measured with force platforms, which remain the reference standard for biomechanical analysis \cite{Winter2009Biomechanics}. Instrumented insoles have also been proposed as portable alternatives \cite{burnfield2004plantar}. However, both approaches impose cost, calibration, and operational constraints that limit long-term or real-world monitoring \cite{taborri2016gaitpartitioning}.
+
+Wearable inertial measurement units (IMUs) are now established as practical sensing tools for ambulatory gait monitoring in rehabilitation and health informatics applications \cite{taborri2016gaitpartitioning, Hossain2023JBHI}. Estimating GRF from accelerometer signals, however, remains a difficult inverse problem because the relation between segmental acceleration and external force is nonlinear and time-dependent \cite{johnson2021multidimensional, alcantara2022continuous}.
+
+Recent studies have applied machine-learning and deep-learning methods to estimate GRF and related biomechanical variables from wearable sensors \cite{johnson2021multidimensional, altai2023jointmoments}. Although promising results have been reported, evaluation protocols remain heterogeneous, and many studies emphasize subject-dependent or partially subject-independent settings. As a result, the relative merits of different model classes under strict cross-subject validation, sensing perturbations, and latency constraints remain insufficiently characterized.
+
+\subsection{Positioning Relative to Prior Work}
+Table~\ref{tab:related_work_comparison} summarizes representative studies on wearable-based GRF estimation and positions the present work. Prior studies have demonstrated the feasibility of predicting GRF from inertial measurements, but most do not jointly assess subject-independent generalization, robustness to sensing perturbations, inference latency, and subject-level performance heterogeneity.
+
+Deep neural networks have been used to estimate multidimensional GRF and joint moments from wearable accelerations \cite{johnson2021multidimensional}, and recurrent models have been applied to continuous GRF waveform prediction during running \cite{alcantara2022continuous}. However, these studies generally emphasize predictive accuracy within specific experimental settings and provide limited analysis of robustness, deployment constraints, or calibration structure.
+
+Accordingly, the objective of this study is not to propose a new network architecture, but to establish a reproducible and deployment-aware benchmark for estimating vertical ground reaction force (vGRF) from a minimal wearable sensor configuration under strict subject-independent evaluation. Specifically, we ask: 1)~which model families provide the most accurate vGRF estimates from a single tibial triaxial accelerometer under leave-one-subject-out validation; 2)~how stable is model performance across subjects, gait phases, and sensing perturbations; and 3)~how do accuracy, robustness, calibration, and computational cost trade off under causal inference constraints relevant to wearable gait monitoring.
+
+\begin{table*}[!t]
+\centering
+\footnotesize
+\caption{Comparison with representative wearable-based GRF estimation studies. Columns indicate cohort size, sensor configuration, target variable, validation protocol, and whether subject-independent evaluation, robustness testing, latency profiling, and external validation were reported.}
+\label{tab:related_work_comparison}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccccccc}
+\toprule
+\textbf{Study} & \textbf{$N$} & \textbf{Sensor} & \textbf{Target} & \textbf{Population} & \textbf{Validation} & \textbf{Subj-indep.} & \textbf{Robust.} & \textbf{Latency} & \textbf{Ext. val.} \\
+\midrule
+Johnson et al.~\cite{johnson2021multidimensional} & 13 & Multi-IMU & 3D GRF + moments & Healthy & Within-subj & No & No & No & No \\
+Alcantara et al.~\cite{alcantara2022continuous} & 16 & Accelerometers & vGRF (running) & Healthy & Partial LOSO & Partial & No & No & No \\
+Altai et al.~\cite{altai2023jointmoments} & 20 & Multi-IMU & Joint moments & Healthy & Within-subj & No & No & No & No \\
+\textbf{Present work} & \textbf{9} & \textbf{1 tibial accel.} & \textbf{vGRF} & \textbf{Healthy} & \textbf{LOSO} & \textbf{Yes} & \textbf{Yes} & \textbf{Yes} & \textbf{Descriptive} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Main Contributions}
+The main contributions of this study are as follows:
+\begin{itemize}
+\item A reproducible subject-independent benchmark for estimating vGRF from a single tibial triaxial accelerometer under strict LOSO validation with causal filtering and causal windowing constraints.
+\item A controlled comparison of linear, ensemble, recurrent, and convolutional temporal models under matched preprocessing, partitioning, and evaluation conditions.
+\item An analysis of subject-level heterogeneity, peak-related errors, and bias structure and agreement at the trial peak level to characterize not only how much the models err, but where and how they err.
+\item A deployment-oriented evaluation combining perturbation robustness, inference latency, model complexity, and body-weight-normalized metrics.
+\item Public release of code, fold definitions, and evaluation scripts to support direct reproducibility.
+\end{itemize}
+
+\section{Materials and Methods}
+
+\subsection{Dataset Description}
+\label{subsec:dataset}
+
+We used the publicly available multimodal dataset introduced by Grouvel et al.~\cite{grouvel2023dataset}, which contains synchronized recordings from optoelectronic motion capture systems, inertial sensors, instrumented insoles for plantar pressure measurement, and force platforms.
+
+\subsubsection*{Participants}
+
+The dataset includes nine asymptomatic adults (4 women, 5 men; age $29.7 \pm 6.4$ years; height $1.74 \pm 0.06$~m; body mass $68.0 \pm 13.9$~kg). Participants presented no neurological or musculoskeletal disorders affecting gait and had no history of lower-limb or spinal surgery in the previous two years. Ethical approval procedures and informed consent acquisition are described in the original publication~\cite{grouvel2023dataset}.
+
+\subsubsection*{Experimental Protocol}
+
+All recordings were obtained during a single laboratory session per participant. The study used only overground walking trials performed at a self-selected comfortable speed along a 10-m walkway. A total of 80~gait trials were retained across the nine participants (range: 7--11 trials per subject; mean: 8.9).
+
+\subsubsection*{Reference Signal}
+
+The prediction target was the vertical ground reaction force (vGRF) of the right limb, measured by an embedded force platform and provided in the synchronized dataset files under the column \texttt{rightTotalForce\_N\_}. The input signals were the triaxial accelerations measured by the IMU placed on the right tibial segment (columns \texttt{P6\_RS\_acc\_x/y/z}), expressed in the sensor local coordinate system. The target signal includes both stance-phase loading and swing-phase near-zero intervals. No separate stance segmentation was applied; models were required to predict the full waveform including low-force swing regions.
+
+\subsubsection*{Synchronization and Data Format}
+
+The dataset provides synchronized CSV files with temporally aligned signals. Inter-system synchronization was performed offline using impact-based alignment procedures and subsequently resampled to 100~Hz. These synchronized files were directly used without additional hardware-level synchronization.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=\textwidth]{low_pass.png}
+\caption{Experimental pipeline for causal vGRF prediction from triaxial tibial accelerometry. Signals were low-pass filtered, normalized per recording, segmented into causal windows ($L=30$), and mapped to the vGRF value at the window endpoint. Evaluation used LOSO validation and robustness tests.}
+  \label{fig:pipeline_overview}
+\end{figure*}
+
+\subsection{Primary Benchmark vs.\ External Unlabeled Cohort}
+The primary benchmark and all inferential statistics (Friedman, Kendall's $W$, Holm-corrected Wilcoxon) were computed exclusively on the public dataset by Grouvel et al.\ \cite{grouvel2023dataset}. In addition, we performed an exploratory out-of-distribution descriptive analysis on a locally recorded cohort. Because the local cohort has no synchronized force labels, these results are descriptive only and were not pooled with the primary benchmark.
+
+The local cohort comprises 11 healthy young-adult male participants recorded during normal overground walking. All participants provided written informed consent. Procedures followed the Declaration of Helsinki and were approved by the Research Ethics Committee of the Institute of Health Sciences, Federal University of Par\'a (approval no.\ 6.133.181). Demographic details are reported in the Supplementary Material.
+
+\subsection{Study Design and Data Sources}
+
+The experimental design follows a subject-independent protocol in which all samples from a held-out subject are excluded from training and used exclusively for testing. This design evaluates generalization to unseen subjects and prevents subject-specific leakage.
+
+All signals were acquired at a sampling frequency of $f_s = 100~\si{\hertz}$. This sampling rate preserves stance-phase dynamics while remaining compatible with near-real-time inference.
+
+\subsection{Pre-processing}
+
+Each accelerometer axis was filtered with a 4th-order Butterworth low-pass filter with cutoff frequency $f_c=\SI{10}{\hertz}$. Butterworth filters are widely used in biomechanics because of their smooth frequency response and lack of passband ripple \cite{Winter2009Biomechanics, robertson2014researchmethods}. A cutoff near 10~Hz is consistent with gait analysis, as most walking-related spectral energy lies below this range \cite{Winter2009Biomechanics}. Filtering was implemented causally (\texttt{filter} in MATLAB) to reflect real-time inference, for which zero-phase offline filtering (\texttt{filtfilt}) is not available \cite{Oppenheim1999DSP}.
+
+After filtering, each axis was standardized by per-file z-score normalization to reduce inter-subject and inter-session scale variability. This procedure improves numerical stability during model training, particularly for neural networks \cite{Goodfellow2016DeepLearning, Bishop2006PRML}. Per-file normalization uses statistics computed from the entire recording and therefore should be interpreted as recording-level normalization rather than a strictly online streaming procedure. The implications for real-time deployment are discussed in Section~\ref{sec:discussion}.
+
+\subsection{Temporal Windowing and Dataset Construction}
+
+The filtered and normalized signals were segmented into fixed-length windows of $L=30$ samples (300~ms at 100~Hz). To examine the trade-off between temporal redundancy and computational cost, extraction strides $\mathrm{STEP}\in\{1,3,5\}$ were evaluated. Each input window is represented as a matrix $\mathbf{X}\in\mathbb{R}^{3\times L}$, and the prediction target is the vGRF value at the final sample of the window:
+\begin{equation}
+y = f_z[t+L-1].
+\end{equation}
+This endpoint alignment ensures causal prediction: the model output depends only on current and past acceleration samples.
+
+\subsection{Data Partitioning and Validation Protocol}
+
+A leave-one-subject-out (LOSO) protocol was adopted ($N=9$ folds). At each iteration, all data from one subject were reserved for testing, and data from the remaining eight subjects were used for training. This design enforces strict subject-level separation and avoids leakage from highly correlated windows belonging to the same individual \cite{Varma2006}.
+
+Target normalization was performed using training-set statistics from each fold only. Predictions were denormalized before metric computation.
+
+\subsection{Evaluated Models}
+
+Table~\ref{tab:models_minimal_ieee} summarizes the models investigated. A range of model families was included to cover linear baselines, nonlinear ensemble methods, recurrent networks, and convolutional temporal architectures.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\caption{Evaluated models, main configurations, and trainable parameters.}
+\label{tab:models_minimal_ieee}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.0}
+\begin{tabularx}{\columnwidth}{lXr}
+\toprule
+\textbf{Model} & \textbf{Configuration} & \textbf{Params} \\
+\midrule
+Naive & $\hat{y}=\overline{y}_{\text{train}}$ & 0 \\
+Ridge & Ridge regression on $\mathrm{vec}(\mathbf{X})\in\mathbb{R}^{3L}$ & 90 \\
+ARIMAX & AR(1--2) with exogenous inputs $(\mu_x,\mu_y,\mu_z)$ & $\sim$11 \\
+Random Forest & 200 trees (\texttt{TreeBagger}) & N/A\textsuperscript{a} \\
+Boosting & LSBoost, 200 cycles & N/A\textsuperscript{a} \\
+LSTM & LSTM(64,last)+FC(1) & 17\,473 \\
+GRU & GRU(64,last)+FC(1) & 13\,121 \\
+TCN & Conv1D$_{\text{causal}}$(3,64)$\times2$ + GAP + FC & 13\,057 \\
+CNN1D & Conv(5,32) + MP + Conv(3,64) + GAP + FC & 6\,785 \\
+\bottomrule
+\multicolumn{3}{l}{\textsuperscript{a}Non-parametric ensemble; parameter count not directly comparable.}
+\end{tabularx}
+\end{table}
+
+\subsubsection*{Hyperparameter Selection}
+Hyperparameters for all models were set based on values commonly used in the literature and held fixed across all LOSO folds. No nested subject-wise hyperparameter tuning was performed. Accordingly, this study should be interpreted as a controlled benchmark comparing representative model classes at fixed configurations, rather than a claim that each model was exhaustively optimized.
+
+Neural networks (LSTM, GRU, TCN, CNN1D) were trained with the Adam optimizer for 40 epochs, mini-batch size 128, with per-epoch shuffling. All experiments used a fixed random seed (\texttt{rng(42,'twister')}) for reproducibility.
+
+\subsection{Metrics}
+\label{subsec:metrics}
+
+For each model and fold, we report RMSE (N), MAE (N), the 95th percentile of absolute error (p95), $R^2$, and mean inference latency per window (ms/window). To facilitate inter-subject comparison, we additionally report RMSE normalized to body weight (\%BW), computed as $\text{RMSE}_{\%\text{BW}} = \text{RMSE} \,/\, (m \cdot g) \times 100$, where $m=68.0$~kg is the group mean body mass (as individual masses were not available) and $g = 9.81~\si{m/s^2}$.
+
+\textbf{Peak error} was computed as the absolute difference between the maximum predicted vGRF and the maximum true vGRF within each trial: $e_{\text{peak}} = |\max(\hat{y}) - \max(y)|$.
+
+\textbf{Active-force MAPE} was computed only on samples exceeding an active-force threshold defined as 5\% of the 95th percentile of $|y|$ in each fold, to avoid numerical instability in near-zero swing-phase regions. MAPE results are reported in supplementary material only.
+
+\subsection{Robustness Analysis}
+
+Robustness was evaluated by applying perturbations to the test set only:
+\begin{itemize}
+\item Additive Gaussian noise at SNR~20~dB and 10~dB.
+\item Spatial rotation of $15^\circ$ around the vertical axis.
+\item Vertical-axis ($z$) ablation (zeroing the $a_z$ channel).
+\item Final-window occlusion (zeroing the last sample of the window).
+\end{itemize}
+Effects were quantified by the robustness index $\mathrm{RI}=\Delta\mathrm{RMSE}/\mathrm{RMSE}_{\text{base}}$.
+
+\subsection{Statistics}
+
+Model differences were assessed from fold-level RMSE values using the non-parametric Friedman test. Agreement in model ranking across folds was quantified with Kendall's coefficient of concordance ($W$). When the Friedman test was significant, pairwise Wilcoxon signed-rank tests were applied (Random Forest vs.\ each competitor), with Holm correction for family-wise error rate \cite{Demsar2006}. All confidence intervals for RMSE were obtained by non-parametric bootstrap resampling of the $N=9$ fold-level values (5000 resamples).
+
+\subsection{Computational Environment}
+
+All models were implemented and trained in MATLAB R2024a on a desktop workstation (Intel Core i9, 64~GB RAM, Windows 11, NVIDIA RTX 4090 GPU). Inference latency was measured per window with batch size one to approximate streaming conditions. Post-hoc analyses, figure generation, and manuscript statistics were produced using Python~3.11 with NumPy, SciPy, pandas, and Matplotlib.
+
+
+\begin{table}[!t]
+\centering
+\caption{Common training pipeline configuration.}
+\label{tab:pipeline_common_params}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.05}
+\footnotesize
+\begin{tabular}{p{0.42\columnwidth} p{0.50\columnwidth}}
+\toprule
+\textbf{Configuration} & \textbf{Value} \\
+\midrule
+Input & Single tibial triaxial accelerometer ($a_x,a_y,a_z$) \\
+Target & Vertical GRF (vGRF) \\
+Reference signal & Force platform (\texttt{rightTotalForce\_N\_}) \\
+Sampling rate & $f_s=\SI{100}{\hertz}$ \\
+Low-pass filter & 4th-order Butterworth, $f_c=\SI{10}{\hertz}$ \\
+Filter mode & Causal (\texttt{filter}) \\
+Accel.\ normalization & Per-file z-score (axis-wise) \\
+Window length & $L=30$ samples (300~ms) \\
+STEP & $\{1,3,5\}$ samples \\
+Target alignment & Window endpoint (causal) \\
+Validation & LOSO ($N=9$ folds) \\
+Target scaling & Per-fold (train-only statistics) \\
+Epochs (neural) & 40, Adam, batch 128 \\
+Random seed & \texttt{rng(42,'twister')} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results}
+
+\subsection{Predictive Performance under LOSO Validation}
+
+Table~\ref{tab:full_metrics} summarizes mean performance and variability across LOSO folds, together with bootstrap 95\% confidence intervals for RMSE. Random Forest achieved the best overall accuracy, with the lowest RMSE ($130.93 \pm 44.80$~N; $19.63 \pm 6.72$~\%BW) and the highest coefficient of determination ($R^2 = 0.757 \pm 0.108$).
+
+Among the neural models, GRU yielded the best performance ($138.93 \pm 42.05$~N; $20.83$~\%BW), followed by LSTM and CNN1D with comparable accuracy. CNN1D and TCN achieved substantially lower inference latency, highlighting a favorable trade-off between computational efficiency and predictive performance.
+
+Linear and statistical models (Ridge and ARIMAX), as well as the Naive baseline, performed markedly worse across all evaluated metrics. ARIMAX and Naive exhibited near-zero or negative mean $R^2$, indicating poor capability in modeling the nonlinear gait dynamics.
+
+\begin{table*}[!t]
+\centering
+\caption{Comprehensive performance per model (mean $\pm$ SD over LOSO folds, $N=9$), with bootstrap 95\% CI for RMSE. All metrics in Newtons except $R^2$ and \%BW.}
+\label{tab:full_metrics}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Model} & \textbf{RMSE (N)} & \textbf{CI$_{95}$ (RMSE)} & \textbf{RMSE (\%BW)} & \textbf{MAE (N)} & \textbf{p95($|e|$) (N)} & \textbf{$R^2$} & \textbf{Lat.\ (ms/win)} \\
+\midrule
+Random Forest & 130.93 $\pm$ 44.80 & [105.74, 161.44] & 19.63 $\pm$ 6.72 & 93.82 $\pm$ 35.67 & 269.04 $\pm$ 79.03 & 0.757 $\pm$ 0.108 & 0.082 \\
+GRU           & 138.93 $\pm$ 42.05 & [115.39, 166.80] & 20.83 $\pm$ 6.30 & 99.30 $\pm$ 35.04 & 288.75 $\pm$ 70.58 & 0.720 $\pm$ 0.125 & 0.058 \\
+LSTM          & 150.00 $\pm$ 49.35 & [124.00, 184.26] & 22.49 $\pm$ 7.40 & 107.29 $\pm$ 40.18 & 312.88 $\pm$ 78.44 & 0.672 $\pm$ 0.165 & 0.051 \\
+CNN1D         & 150.38 $\pm$ 38.59 & [128.17, 174.70] & 22.54 $\pm$ 5.78 & 116.41 $\pm$ 32.42 & 298.68 $\pm$ 67.57 & 0.680 $\pm$ 0.113 & 0.029 \\
+TCN           & 162.20 $\pm$ 34.48 & [143.32, 185.43] & 24.31 $\pm$ 5.17 & 124.62 $\pm$ 27.49 & 317.99 $\pm$ 72.29 & 0.633 $\pm$ 0.074 & 0.028 \\
+Boosting      & 177.94 $\pm$ 36.81 & [156.10, 201.12] & 26.67 $\pm$ 5.52 & 131.35 $\pm$ 29.66 & 367.99 $\pm$ 66.70 & 0.530 $\pm$ 0.222 & 0.013 \\
+Ridge         & 200.33 $\pm$ 44.23 & [175.23, 229.73] & 30.03 $\pm$ 6.63 & 155.63 $\pm$ 33.59 & 401.59 $\pm$ 90.90 & 0.424 $\pm$ 0.228 & 0.002 \\
+ARIMAX        & 269.10 $\pm$ 61.94 & [232.51, 308.69] & 40.34 $\pm$ 9.28 & 230.95 $\pm$ 58.81 & 466.88 $\pm$ 102.63 & 0.018 $\pm$ 0.078 & 0.047 \\
+Naive         & 279.34 $\pm$ 64.42 & [242.57, 321.09] & 41.88 $\pm$ 9.66 & 249.39 $\pm$ 57.54 & 439.45 $\pm$ 150.51 & -0.061 $\pm$ 0.064 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{submission_rmse_ci.png}
+    \caption{Fold-level RMSE mean with 95\% bootstrap confidence intervals for each model ($N=9$ LOSO folds).}
+    \label{fig:rmse_ci}
+\end{figure}
+
+
+\subsection{Subject-Level Performance Heterogeneity}
+
+Table~\ref{tab:subject_heterogeneity} summarizes the cross-subject performance distribution, reporting the mean and between-subject coefficient of variation (CV) for RMSE, along with mean $R^2$ and mean \%BW-normalized RMSE for the top four models. Between-subject coefficient of variation (CV) for Random Forest was 34.2\%, indicating substantial inter-subject variability. Among the top models, TCN exhibited the lowest CV (21.3\%), suggesting relatively more uniform—though less accurate on average—performance across subjects.
+
+The hardest subject (P08, fold~7) produced RMSE values exceeding 220~N for all top models, likely reflecting higher body mass and correspondingly larger vGRF magnitudes. The easiest subject (P10, fold~9) yielded Random Forest RMSE of 77.14~N ($R^2=0.888$). The subject-level heatmap (Fig.~\ref{fig:subject_heatmap}) visually confirms these patterns.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\caption{Between-subject coefficient of variation and \%BW-normalized RMSE for top models.}
+\label{tab:subject_heterogeneity}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Model} & \textbf{RMSE} & \textbf{SD} & \textbf{CV} & \textbf{$\overline{R^2}$} & \textbf{\%BW} & \textbf{SD\%BW} \\
+ & \textbf{(N)} & \textbf{(N)} & \textbf{(\%)} & & \textbf{(mean)} & \\
+\midrule
+Random Forest & 130.93 & 44.80 & 34.2 & 0.757 & 19.63 & 6.72 \\
+GRU           & 138.93 & 42.05 & 30.3 & 0.720 & 20.83 & 6.30 \\
+CNN1D         & 150.38 & 38.59 & 25.7 & 0.680 & 22.54 & 5.78 \\
+TCN           & 162.20 & 34.48 & 21.3 & 0.633 & 24.31 & 5.17 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{jbhi_outputs/figs/subject_heterogeneity_heatmap.png}
+    \caption{Subject-level RMSE (N) across top models under LOSO evaluation. Each cell shows the RMSE when that subject was held out. Higher values indicate harder-to-predict subjects.}
+    \label{fig:subject_heatmap}
+\end{figure}
+
+
+\subsection{Peak vGRF Error}
+
+Because gait loading peaks carry particular clinical relevance for monitoring impact forces and rehabilitative load progression, we separately report peak vGRF error. Table~\ref{tab:peak_error} presents mean peak error per model across LOSO folds. Random Forest achieved the lowest mean peak error (225.63 $\pm$ 105.58~N; 33.82~\%BW), followed by LSTM (232.41~N) and GRU (240.41~N).
+
+Peak errors were substantially larger than waveform-level RMSE for all models, indicating that high-force instants are disproportionately challenging. The magnitude of peak error across all nonlinear models exceeded 30~\%BW, suggesting that while subject-independent vGRF waveform estimation is feasible, peak-force accuracy remains a significant limitation.
+
+\subsection{Phase-Specific and Timing Errors}
+
+To further characterize error stability across the gait cycle, we additionally evaluated phase-specific and timing errors for the top three models. Under Random Forest, the stance-only RMSE (evaluated on frames where $\mathrm{vGRF} \ge 20$~N) was 147.82~N, while active-force RMSE was 148.32~N. Recurrent networks performed similarly, with GRU achieving 184.70~N during stance and LSTM achieving 172.12~N. Peak-timing errors, evaluated at the step-level using local impact detection to avoid sensitivity to small global amplitude fluctuations, were highly accurate for Random Forest (53.19~ms), demonstrating that local step impact timing is solidly preserved. Recurrent networks exhibited slightly higher, but still competitive, step-level timing errors (119.33~ms for GRU, 105.53~ms for LSTM).
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\caption{Peak vGRF error across LOSO folds (mean $\pm$ SD).}
+\label{tab:peak_error}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{Peak err.\ (N)} & \textbf{SD (N)} & \textbf{\%BW} \\
+\midrule
+Random Forest & 225.63 $\pm$ 105.58 & 105.58 & 33.82 \\
+LSTM          & 232.41 $\pm$ 157.22 & 157.22 & 34.84 \\
+GRU           & 240.41 $\pm$ 111.31 & 111.31 & 36.04 \\
+CNN1D         & 280.08 $\pm$ 140.82 & 140.82 & 41.99 \\
+TCN           & 285.78 $\pm$ 147.77 & 147.77 & 42.84 \\
+Boosting      & 298.21 $\pm$ 263.66 & 263.66 & 44.70 \\
+Ridge         & 292.69 $\pm$ 211.31 & 211.31 & 43.88 \\
+ARIMAX        & 288.53 $\pm$ 206.87 & 206.87 & 43.25 \\
+Naive         & 561.12 $\pm$ 240.73 & 240.73 & 84.12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Bias Structure and Agreement at the Trial Peak Level}
+
+To assess whether the best models exhibit systematic bias, we evaluated the agreement between predicted and true peak vGRF for the top three models (Random Forest, GRU, LSTM), treating each of the 80~walking trials as one independent observation. Fig.~\ref{fig:bland_altman} presents scatter plots of the true versus predicted peaks, including linear regression fits.
+
+Random Forest achieved the best peak prediction agreement among the evaluated models, but still weak in absolute terms ($R^2 = 0.087$, slope = $-0.074$), whereas recurrent networks exhibited even lower agreement ($R^2 = 0.070$ for GRU, $0.028$ for LSTM). The low correlation and spread around the ideal parity line confirm that global maximum peak estimation is highly challenging, and errors remain highly variable across trials and subjects.
+
+Per-fold $R^2$ ranged from 0.62 to 0.89 for Random Forest, with the worst folds corresponding to subjects with the highest vGRF amplitudes (Fig.~\ref{fig:calibration_r2}).
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{bland_altman_peak.png}
+    \caption{Scatter plots of true versus predicted peak vGRF for the top three models across the 80 walking trials, including linear regression equations (solid line). The dashed line represents ideal parity.}
+    \label{fig:bland_altman}
+\end{figure}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{jbhi_outputs/figs/calibration_r2_by_fold.png}
+    \caption{Per-fold $R^2$ for Random Forest, GRU, and LSTM across the nine LOSO folds.}
+    \label{fig:calibration_r2}
+\end{figure}
+
+
+\subsection{Computational Cost and Accuracy--Latency Trade-off}
+
+Figure~\ref{fig:rmse_vs_latency} summarizes mean inference latency per window. All evaluated models achieved per-window latencies well below the 10~ms sampling interval at 100~Hz, indicating that all models met the real-time timing budget on the benchmark hardware. Ridge had the lowest latency (0.002~ms/window), while Random Forest had the highest (0.082~ms/window). The practical implication is not that only some models are real-time capable, but rather that convolutional models (TCN, CNN1D) are relatively more efficient and likely more attractive for power-constrained or embedded platforms.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{submission_pareto_rmse_latency.png}
+\caption{Accuracy--latency trade-off across models. Each point shows mean RMSE versus mean inference latency over LOSO folds. The Pareto frontier indicates non-dominated operating points.}
+    \label{fig:rmse_vs_latency}
+\end{figure}
+
+\subsection{Robustness under Input Signal Perturbations}
+
+Across models, the largest degradations were caused by final-window occlusion and vertical-axis ablation, indicating strong dependence on late causal context and vertical tibial dynamics. Table~\ref{tab:robust_worst} summarizes the worst-case perturbation for each model. Ridge was particularly sensitive to noise (RI $> 1$ at SNR~10~dB). For the best-performing models, final-window occlusion and $z$-axis ablation produced RI values between 0.75 and 0.92, suggesting meaningful but not catastrophic degradation.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\caption{Worst-case robustness condition for each model.}
+\label{tab:robust_worst}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.0}
+\begin{tabularx}{\columnwidth}{lXcccc}
+\toprule
+\textbf{Model} & \textbf{Stress} & \textbf{RMSE$_{\text{base}}$} & \textbf{RMSE$_{\text{stress}}$} & $\Delta$RMSE & RI \\
+\midrule
+Ridge         & Noise (10 dB) & 200.33 & 728.87 & 528.54 & 2.772 \\
+Random Forest & Final occl.   & 130.93 & 238.12 & 107.19 & 0.924 \\
+GRU           & Final occl.   & 138.93 & 253.38 & 114.45 & 0.920 \\
+CNN1D         & $z$-axis abl. & 150.38 & 272.91 & 122.53 & 0.868 \\
+TCN           & $z$-axis abl. & 162.20 & 277.58 & 115.38 & 0.750 \\
+LSTM          & Final occl.   & 150.00 & 249.48 &  99.48 & 0.743 \\
+Boosting      & Final occl.   & 177.94 & 271.44 &  93.50 & 0.544 \\
+ARIMAX        & Final occl.   & 269.10 & 272.30 &   3.20 & 0.007 \\
+Naive         & $z$-axis abl. & 279.34 & 279.34 &   0.00 & 0.000 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{submission_robustness_heatmap_ri.png}
+    \caption{Mean robustness index (RI) across perturbation conditions and models.}
+    \label{fig:robustness_heatmap}
+\end{figure}
+
+\subsection{Normalization Strategy Ablation}
+
+To assess the impact of the per-file normalization strategy on causal inference, we conducted an ablation study comparing the baseline per-file z-score against global train-set scaling (using only training fold statistics) and a strictly causal running z-score (computed via exponentially weighted moving average, $\alpha=0.99$). Table~\ref{tab:norm_ablation} reports the results for Random Forest and Ridge under LOSO evaluation.
+
+For Random Forest, switching from per-file statistics to strictly causal running normalization increased mean RMSE by only 6.6\% (from 133.28~N to 142.10~N), while global scaling yielded 140.66~N. Note that the baseline ablation RMSE (133.28~N) differs slightly from the main benchmark (130.93~N) because the ablation was conducted exclusively at $\mathrm{STEP}=3$. For Ridge, the degradation to causal normalization was only 3.2\% (from 202.51~N to 209.09~N). These findings demonstrate that the temporal representations learned by the models are robust to strictly causal streaming normalization, validating their applicability to real-time deployment without requiring a priori recording statistics.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\caption{Normalization ablation results for Random Forest and Ridge over LOSO folds (mean $\pm$ SD). Baseline is per-file z-score.}
+\label{tab:norm_ablation}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcc}
+\toprule
+\textbf{Model} & \textbf{Strategy} & \textbf{RMSE (N)} & \textbf{$R^2$} \\
+\midrule
+\multirow{3}{*}{Random Forest} 
+ & Per-file (Baseline) & 133.28 $\pm$ 44.85 & 0.743 $\pm$ 0.132 \\
+ & Global scaling      & 140.66 $\pm$ 35.61 & 0.716 $\pm$ 0.118 \\
+ & Causal running      & 142.10 $\pm$ 45.99 & 0.691 $\pm$ 0.218 \\
+\midrule
+\multirow{3}{*}{Ridge} 
+ & Per-file (Baseline) & 202.51 $\pm$ 47.98 & 0.399 $\pm$ 0.310 \\
+ & Global scaling      & 204.71 $\pm$ 34.39 & 0.398 $\pm$ 0.185 \\
+ & Causal running      & 209.09 $\pm$ 44.31 & 0.370 $\pm$ 0.249 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Statistical Results}
+
+Figure~\ref{fig:rmse_boxplot} shows the distribution of RMSE values across the $N=9$ LOSO folds. A Friedman test detected significant overall differences among models ($p = 1.38\times10^{-10}$). Kendall's coefficient of concordance indicated strong agreement in model ranking across participants ($W = 0.8708$). In post-hoc analysis, Random Forest significantly outperformed all models except GRU after Holm correction (all adjusted $p=0.03125$), whereas the difference relative to GRU was not significant ($p_{\mathrm{Holm}}=0.0977$).
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=1.0\textwidth]{stats_rmse_boxplot.png}
+    \caption{Distribution of RMSE values across the $N=9$ LOSO folds. Models are ordered by increasing median RMSE.}
+    \label{fig:rmse_boxplot}
+\end{figure*}
+
+
+\subsection{Illustrative Subject-Level Reconstruction}
+
+Fig.~\ref{fig:optionA_truevspred} shows an illustrative reconstruction from one held-out participant under the LOSO protocol at STEP~$=3$. Random Forest exhibits the closest agreement with the reference signal (RMSE~$=72.6$~N, $R^2=0.91$). Ridge exhibits pronounced discrepancies (RMSE~$=173.1$~N, $R^2=0.48$), including systematic amplitude attenuation and phase distortion during rapid transitions.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{FIG_optionA_true_vs_pred_STEP_3_VERTICAL.png}
+    \caption{Illustrative subject-level reconstruction for STEP$=$3 on a held-out participant. Ground-truth vGRF (dashed) and predictions (solid) shown for Random Forest, GRU, LSTM, and Ridge.}
+    \label{fig:optionA_truevspred}
+\end{figure}
+
+
+\subsection{Descriptive Out-of-Distribution Inference}
+
+To probe out-of-distribution behavior, models trained on the primary benchmark were applied to the external local cohort. Because this cohort has no synchronized vGRF labels, performance cannot be assessed with supervised metrics and is reported descriptively only (prediction distribution and inference cost). These outputs indicate non-trivial domain-shift effects in prediction morphology, but no accuracy ranking can be established without reference labels.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.95\columnwidth]{local_loso_treino_vgrf_reconstructions_v2.png}
+    \caption{Representative predicted vGRF on the external unlabeled cohort. Panels show model outputs for Random Forest, Boosting, and Ridge. Curves are predictions only; no ground truth is available.}
+    \label{fig:local_unlabeled_recon}
+\end{figure}
+
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Comparative Performance and Model Selection}
+
+Under LOSO evaluation, Random Forest achieved the lowest mean RMSE, with GRU as the closest statistical competitor. The high Kendall's $W$ (0.8708) indicates that this ranking was consistent across subjects, suggesting stable differences in modeling behavior rather than fold-specific variation.
+
+The superiority of Random Forest and GRU over linear baselines indicates that vGRF estimation from a single tibial accelerometer depends on nonlinear and temporally structured relationships between acceleration and force. Ensemble models capture threshold-like behavior associated with gait events, whereas recurrent models benefit from explicit temporal memory within the 300-ms window.
+
+Based on these results, model selection for practical deployment should be guided by use-case constraints:
+\begin{itemize}
+\item \textbf{Best absolute accuracy:} Random Forest provides the lowest RMSE and best $R^2$ on this benchmark.
+\item \textbf{Best recurrent compromise:} GRU achieves competitive accuracy with lower inter-subject variability and a more compact architecture (257 parameters).
+\item \textbf{Best lightweight alternative:} CNN1D and TCN offer the lowest inference latency with moderate loss of accuracy, making them attractive for embedded and power-constrained platforms.
+\end{itemize}
+
+\subsection{Subject-Level Heterogeneity and Clinical Implications}
+
+The between-subject CV of 34.2\% for Random Forest highlights that model performance varies meaningfully across individuals. Subject~P08 consistently yielded the highest errors for all models, likely reflecting higher body mass (and thus higher absolute vGRF). Subject~P10 was the easiest to predict ($R^2 > 0.88$ for Random Forest).
+
+This heterogeneity is clinically relevant because wearable vGRF estimation systems must function reliably across diverse users. With only nine subjects, we cannot determine whether performance variation is driven primarily by biomechanical factors (body mass, gait speed, cadence) or by model sensitivity. Larger, more heterogeneous cohorts with detailed participant demographics are needed to characterize these relationships.
+
+\subsection{Peak Error and Calibration}
+
+Peak vGRF errors exceeded 30~\%BW for all nonlinear models, indicating that while waveform-level tracking is feasible, precise peak-force estimation under cross-subject conditions remains a challenge. This is important for applications that rely on peak impact forces (e.g., tibial stress fracture risk monitoring, post-surgical weight-bearing compliance).
+
+The Bland-Altman analysis showed wide limits of agreement (up to 394--432~N), reflecting high trial-to-trial variability in peak estimation. Users of waveform-level metrics should not assume that low RMSE implies accurate peak estimation.
+
+\subsection{Biomechanical Interpretation of Robustness}
+
+Performance degradation under final-window occlusion indicates that samples near the prediction instant carry substantial information, consistent with the causal target definition at the window endpoint. Sensitivity to vertical-axis ablation confirms the importance of tibial vertical acceleration for vGRF prediction. During early stance, rapid shank deceleration produces acceleration peaks temporally associated with the vGRF loading response. Residual performance after axis ablation suggests that horizontal accelerations provide complementary gait-phase information.
+
+\subsection{Deployment Considerations}
+
+All models achieved per-window inference latencies well below the 10~ms timing budget at 100~Hz on the benchmark hardware. Therefore, the deployment-relevant distinction among models is not real-time feasibility per se, but relative computational efficiency and suitability for different platforms. Convolutional models are likely preferable on microcontrollers and edge devices, whereas ensemble and recurrent models remain practical on smartphones and desktop-class hardware.
+
+A significant limitation of the current benchmark for deployment claims could be the use of per-file z-score normalization. However, our normalization ablation study demonstrated that replacing per-file statistics with strictly causal running normalization degrades Random Forest accuracy by less than 7\% (RMSE from 133~N to 142~N). This confirms that the temporal features learned by the models remain valid under streaming-compatible preprocessing, fulfilling a critical requirement for practical real-time deployment without relying on future spatial context.
+
+\subsection{Limitations}
+
+Several limitations should be noted. First, the sample size ($N=9$) limits statistical power and generalizability. The study should be interpreted primarily as a methodological benchmark rather than a population-level inference. Second, only healthy participants walking at self-selected speed were evaluated. Third, only a single sensor location was assessed. Fourth, individual body-mass values were not available, so \%BW normalization used the group mean (68.0~kg); this introduces small inter-subject bias that future work should address with per-participant data. Fifth, hyperparameters were not selected via nested subject-wise validation; results reflect representative model configurations, not exhaustively optimized ones. Sixth, robustness was assessed using controlled synthetic perturbations that do not fully capture real-world variability. Finally, the external cohort has no reference labels and its results are descriptive only.
+
+Future work should investigate pathological cohorts, multi-speed protocols, external validation across datasets, and domain adaptation across sensor placements and locomotion conditions. Model compression (pruning, quantization) may further facilitate embedded deployment.
+
+\subsection{Potential Relevance to Rehabilitation Monitoring}
+
+Accurate estimation of vGRF from wearable sensors is relevant to rehabilitation engineering because vertical loading reflects mechanical demand, gait symmetry, and neuromuscular control during locomotion \cite{Hossain2023JBHI, Bowman2024JNER, Schlachetzki2017PLOS}. The main value of this study lies in its evaluation framework: subject-independent validation and perturbation-based robustness analysis are necessary prerequisites for wearable systems intended to generalize to previously unseen patients. These results identify model classes that are more promising for future ambulatory gait-monitoring studies under realistic generalization constraints, but do not by themselves establish clinical readiness.
+
+
+\section{Conclusion}
+
+This study establishes a reproducible benchmark for subject-independent estimation of vertical ground reaction force from a single tibial triaxial accelerometer under causal inference constraints. Within the evaluated public gait dataset of nine healthy adults (80 walking trials), Random Forest achieved the best overall accuracy (RMSE 130.93~N, 19.63~\%BW), GRU was the closest statistical competitor, and temporal convolutional models offered lower computational cost with moderate loss of accuracy. Subject-level analysis revealed meaningful inter-subject heterogeneity (CV 34.2\% for Random Forest), and peak vGRF errors exceeded 30~\%BW for all models, underscoring the challenge of accurate peak-force estimation under cross-subject conditions. The results indicate that model selection for wearable vGRF estimation should be based not only on global RMSE, but also on subject-level robustness, peak-force accuracy, and deployment constraints. These findings provide a methodological basis for future externally validated studies of wearable gait monitoring and rehabilitation assessment, but do not by themselves establish clinical readiness.
+
+
+\section*{Data and Code Availability}
+
+The source code, preprocessing scripts, model configurations, fold definitions, and all evaluation and figure-generation scripts are publicly available at:
+
+\url{https://github.com/Sergio-Jr86/analysis_comparative_grf}
+
+\noindent
+The primary benchmark dataset is publicly available at the repository described by Grouvel et al.~\cite{grouvel2023dataset}.
+
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

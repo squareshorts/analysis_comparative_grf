@@ -1,0 +1,33 @@
+# Data and output directories
+data/
+data_prepared_lumbar/
+python_transfer_outputs*/
+jbhi_outputs/
+submission_package/
+INFERENCE_COMPARE_ALLMODELS/
+
+# MATLAB
+*.asv
+*.m~
+*.mat~
+slprj/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# TeX / LaTeX outputs (but not the .tex file itself)
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
